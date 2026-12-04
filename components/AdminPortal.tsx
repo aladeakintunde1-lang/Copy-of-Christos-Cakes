@@ -203,7 +203,7 @@ const AdminPortal: React.FC = () => {
     );
   }
 
-  const revenue = orders.reduce((sum, o) => sum + o.totalPrice, 0);
+  const revenue = orders.reduce((sum, o) => sum + (o.totalPrice || 0), 0);
 
   return (
     <div className="relative max-w-6xl mx-auto pb-32">
@@ -532,7 +532,13 @@ const AdminPortal: React.FC = () => {
                     )}
                     <div className="flex flex-col items-end gap-2">
                       <button 
-                        onClick={() => navigate(`/invoice/${order.id}`)}
+                        onClick={() => navigate(`/invoice/${order.id}?download=1`, { state: { order } })}
+                        className="text-[10px] font-black text-pink-700 hover:text-pink-900 uppercase tracking-[0.3em] transition-all"
+                      >
+                        Generate Invoice
+                      </button>
+                      <button 
+                        onClick={() => navigate(`/invoice/${order.id}`, { state: { order } })}
                         className="text-[10px] font-black text-pink-600 hover:text-pink-800 uppercase tracking-[0.3em] transition-all"
                       >
                         View Invoice

@@ -5,11 +5,12 @@ let aiInstance: GoogleGenAI | null = null;
 
 const getAi = () => {
   if (!aiInstance) {
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey =
+      (typeof process !== 'undefined' && process.env?.GEMINI_API_KEY) ||
+      (typeof import.meta !== 'undefined' && (import.meta.env?.VITE_GEMINI_API_KEY || import.meta.env?.GEMINI_API_KEY)) ||
+      '';
     if (!apiKey) {
-      const errorMsg = "GEMINI_API_KEY is not defined. If you are seeing this on Vercel, ensure you have added GEMINI_API_KEY to your Environment Variables in the Vercel Dashboard.";
-      console.error(errorMsg);
-      throw new Error(errorMsg);
+      throw new Error("GEMINI_API_KEY is not configured.");
     }
     aiInstance = new GoogleGenAI({ apiKey });
   }
@@ -35,7 +36,7 @@ export const getCakeMessageSuggestion = async (occasion: string, recipient: stri
     const jsonMatch = text.match(/\[[\s\S]*\]/);
     return JSON.parse(jsonMatch ? jsonMatch[0] : text);
   } catch (error) {
-    console.error("Gemini Error:", error);
+    console.warn("Using default cake message suggestions:", error);
     return ["Happy Birthday!", "Congratulations!", "Best Wishes!"];
   }
 };

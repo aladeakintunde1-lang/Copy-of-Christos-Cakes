@@ -20,6 +20,7 @@ const OrderForm: React.FC = () => {
   const [aiSuggestions, setAiSuggestions] = useState<string[]>([]);
   const [calculatedDistance, setCalculatedDistance] = useState<number | null>(null);
   const [isSuccess, setIsSuccess] = useState(false);
+  const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
   const [order, setOrder] = useState<Partial<Order>>({
     fulfillmentType: 'Collection',
     flavor: '',
@@ -95,15 +96,12 @@ const OrderForm: React.FC = () => {
       deliveryFee: order.deliveryFee || 0,
     } as Order;
     
-    console.log('Attempting to save order:', finalOrder.id);
     const result = await saveOrder(finalOrder);
-    if (!result.success) {
-      const errorMsg = (result.error as any)?.message || 'Unknown database error';
-      console.error('Order save failed:', result.error);
-      alert(`There was an issue saving your order: ${errorMsg}. Please try again or contact us directly.`);
-      setLoading(false);
-      return;
+    if (!result.synced && result.error) {
+      console.warn('Order saved locally; cloud sync deferred:', result.error);
     }
+
+    setCompletedOrder(finalOrder);
 
     // Send to n8n if configured
     if (activeWebhookUrl) {
@@ -141,6 +139,9 @@ const OrderForm: React.FC = () => {
   };
 
   if (isSuccess) {
+    const targetOrder = completedOrder || (order as Order);
+    const invoiceNum = `INV-${targetOrder.id.toUpperCase().slice(0, 6)}`;
+
     return (
       <div className="animate-fadeIn min-h-[70vh] flex items-center justify-center py-12 px-4">
         <div className="glass-card rounded-[3.5rem] p-12 md:p-24 max-w-3xl w-full text-center relative overflow-hidden shadow-[0_40px_100px_rgba(219,39,119,0.1)] border-white/80">
@@ -158,9 +159,12 @@ const OrderForm: React.FC = () => {
             </svg>
           </motion.div>
           
+          <span className="inline-block text-[10px] font-bold text-pink-600 uppercase tracking-[0.4em] bg-pink-50 px-5 py-2 rounded-full border border-pink-100 mb-6">
+            Invoice Ready · {invoiceNum}
+          </span>
           <h2 className="text-6xl font-serif text-pink-950 mb-8 leading-[0.9] tracking-tighter">Your Journey <br/><span className="italic text-pink-600">Begins</span></h2>
           <p className="text-slate-500 mb-16 leading-relaxed font-medium text-lg max-w-lg mx-auto">
-            Thank you, <span className="font-bold text-pink-800">{order.customerName}</span>. Your bespoke luxury cake request has been received. We are preparing to bring your vision to life.
+            Thank you, <span className="font-bold text-pink-800">{targetOrder.customerName}</span>. Your bespoke luxury cake request has been received and your invoice is ready to generate.
           </p>
           
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8 mb-16">
@@ -173,7 +177,7 @@ const OrderForm: React.FC = () => {
                 </div>
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-[0.4em]">Client Alert</span>
               </div>
-              <p className="text-sm font-bold text-slate-800">Confirmation dispatched to {order.phone}</p>
+              <p className="text-sm font-bold text-slate-800">Confirmation dispatched to {targetOrder.phone}</p>
             </div>
 
             <div className="bg-white/40 backdrop-blur-md p-8 rounded-[2.5rem] border border-white/80 text-left animate-slideIn shadow-sm" style={{ animationDelay: '0.4s' }}>
@@ -189,14 +193,25 @@ const OrderForm: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex flex-col gap-6">
+          <div className="flex flex-col gap-5">
             <motion.button 
               whileHover={{ scale: 1.02, y: -4 }}
               whileTap={{ scale: 0.98 }}
-              onClick={() => navigate(`/invoice/${order.id}`)}
+              onClick={() => navigate(`/invoice/${targetOrder.id}?download=1`, { state: { order: targetOrder } })}
               className="w-full bg-pink-700 text-white py-7 rounded-full font-bold text-sm tracking-[0.3em] hover:bg-pink-800 transition-all shadow-2xl shadow-pink-200/40 uppercase flex items-center justify-center gap-4 border border-white/20"
             >
-              VIEW INVOICE
+              GENERATE &amp; DOWNLOAD INVOICE
+              <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+              </svg>
+            </motion.button>
+            <motion.button 
+              whileHover={{ scale: 1.01, y: -2 }}
+              whileTap={{ scale: 0.99 }}
+              onClick={() => navigate(`/invoice/${targetOrder.id}`, { state: { order: targetOrder } })}
+              className="w-full bg-white text-pink-900 py-6 rounded-full font-bold text-xs tracking-[0.3em] hover:bg-pink-50 transition-all shadow-md uppercase flex items-center justify-center gap-3 border border-pink-100"
+            >
+              VIEW &amp; PRINT INVOICE
               <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
               </svg>

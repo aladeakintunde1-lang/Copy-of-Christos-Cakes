@@ -1,28 +1,144 @@
 
-import React, { useEffect, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { getOrders, getLogoUrl } from '../utils/storage';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
+import { useParams, useNavigate, useLocation, useSearchParams } from 'react-router-dom';
+import { toPng } from 'html-to-image';
+import { getOrderById, getLogoUrl } from '../utils/storage';
 import { Order } from '../types';
-import { SHOP_POSTCODE, PICKUP_ADDRESS, LOGO_URL } from '../constants';
+import { SHOP_POSTCODE, PICKUP_ADDRESS, LOGO_URL, BANK_DETAILS } from '../constants';
 
 const InvoiceView: React.FC = () => {
   const { orderId } = useParams<{ orderId: string }>();
   const navigate = useNavigate();
-  const [order, setOrder] = useState<Order | null>(null);
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const stateOrder = (location.state as { order?: Order } | null)?.order || null;
+
+  const [order, setOrder] = useState<Order | null>(stateOrder);
+  const [isLoading, setIsLoading] = useState<boolean>(!stateOrder);
   const [brandLogo, setBrandLogo] = useState<string>(LOGO_URL);
+  const [isDownloading, setIsDownloading] = useState<boolean>(false);
+  const [downloadStatus, setDownloadStatus] = useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = useState<boolean>(false);
+  const invoiceRef = useRef<HTMLDivElement>(null);
+  const autoDownloadTriggeredRef = useRef<boolean>(false);
 
   useEffect(() => {
     const savedLogo = getLogoUrl();
     if (savedLogo) setBrandLogo(savedLogo);
 
-    if (orderId) {
-      const orders = getOrders();
-      const foundOrder = orders.find(o => o.id === orderId);
-      if (foundOrder) {
-        setOrder(foundOrder);
+    let active = true;
+    const loadOrder = async () => {
+      if (!orderId) {
+        if (active) setIsLoading(false);
+        return;
       }
+
+      if (stateOrder && stateOrder.id === orderId) {
+        if (active) {
+          setOrder(stateOrder);
+          setIsLoading(false);
+        }
+        return;
+      }
+
+      setIsLoading(true);
+      const found = await getOrderById(orderId);
+      if (active) {
+        setOrder(found);
+        setIsLoading(false);
+      }
+    };
+
+    loadOrder();
+    return () => {
+      active = false;
+    };
+  }, [orderId, stateOrder]);
+
+  const invoiceNumber = order ? `INV-${order.id.toUpperCase().slice(0, 6)}` : '';
+
+  const handleDownloadInvoice = useCallback(async () => {
+    if (!invoiceRef.current || !order || isDownloading) return;
+    setIsDownloading(true);
+    setDownloadStatus(null);
+
+    try {
+      let dataUrl: string;
+      try {
+        dataUrl = await toPng(invoiceRef.current, {
+          cacheBust: true,
+          backgroundColor: '#ffffff',
+          pixelRatio: 2,
+        });
+      } catch (firstErr) {
+        console.warn('Retrying PNG generation with skipFonts due to external asset/font CORS:', firstErr);
+        dataUrl = await toPng(invoiceRef.current, {
+          cacheBust: true,
+          backgroundColor: '#ffffff',
+          pixelRatio: 2,
+          skipFonts: true,
+          filter: (node) => {
+            if (node instanceof HTMLImageElement && node.src && !node.src.startsWith('data:') && !node.src.startsWith(window.location.origin)) {
+              return false;
+            }
+            return true;
+          },
+        });
+      }
+
+      const link = document.createElement('a');
+      link.download = `Christos-Cakes-Invoice-${invoiceNumber}.png`;
+      link.href = dataUrl;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setDownloadStatus('Invoice downloaded');
+      setTimeout(() => setDownloadStatus(null), 3000);
+    } catch (err) {
+      console.error('Failed to generate invoice image:', err);
+      setDownloadStatus('Could not generate image — try Print / Save PDF');
+      setTimeout(() => setDownloadStatus(null), 4000);
+    } finally {
+      setIsDownloading(false);
     }
-  }, [orderId]);
+  }, [order, invoiceNumber, isDownloading]);
+
+  useEffect(() => {
+    if (order && !isLoading && searchParams.get('download') === '1' && !autoDownloadTriggeredRef.current) {
+      autoDownloadTriggeredRef.current = true;
+      const timer = setTimeout(() => {
+        handleDownloadInvoice();
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.delete('download');
+        setSearchParams(nextParams, { replace: true });
+      }, 450);
+      return () => clearTimeout(timer);
+    }
+  }, [order, isLoading, searchParams, setSearchParams, handleDownloadInvoice]);
+
+  const handleCopyLink = async () => {
+    if (!order) return;
+    const shareUrl = `${window.location.origin}/#/invoice/${order.id}`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2500);
+    } catch {
+      setDownloadStatus('Link ready in address bar');
+      setTimeout(() => setDownloadStatus(null), 2500);
+    }
+  };
+
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center min-h-[60vh]">
+        <div className="text-center space-y-4">
+          <div className="w-10 h-10 border-2 border-pink-200 border-t-pink-600 rounded-full animate-spin mx-auto" />
+          <p className="text-sm font-serif text-luxury-muted tracking-widest uppercase">Generating Invoice...</p>
+        </div>
+      </div>
+    );
+  }
 
   if (!order) {
     return (
@@ -41,16 +157,17 @@ const InvoiceView: React.FC = () => {
   }
 
   const date = new Date(order.createdAt);
-  const invoiceNumber = `INV-${order.id.toUpperCase().slice(0, 6)}`;
-  const issueDate = date.toLocaleDateString();
-  const dueDate = new Date(order.deliveryDate).toLocaleDateString();
+  const issueDate = isNaN(date.getTime()) ? new Date().toLocaleDateString() : date.toLocaleDateString();
+  const parsedDueDate = order.deliveryDate ? new Date(order.deliveryDate) : null;
+  const dueDate = parsedDueDate && !isNaN(parsedDueDate.getTime()) ? parsedDueDate.toLocaleDateString() : 'TBC';
 
   return (
-    <div className="max-w-4xl mx-auto my-12 bg-white shadow-2xl rounded-none border border-slate-100 overflow-hidden animate-fadeIn print:shadow-none print:border-none print:m-0 print:rounded-none print:max-w-full">
-      {/* TOP DECORATIVE BAR */}
-      <div className="h-2 w-full bg-luxury-accent print:h-1" />
-      
-      <div className="p-10 md:p-20 print:p-12">
+    <div className="max-w-4xl mx-auto my-12 animate-fadeIn print:m-0 print:max-w-full">
+      <div ref={invoiceRef} className="bg-white shadow-2xl rounded-none border border-slate-100 overflow-hidden print:shadow-none print:border-none print:rounded-none">
+        {/* TOP DECORATIVE BAR */}
+        <div className="h-2 w-full bg-luxury-accent print:h-1" />
+        
+        <div className="p-10 md:p-20 print:p-12">
         {/* HEADER SECTION */}
         <div className="flex flex-col md:flex-row justify-between items-start gap-12 mb-20 pb-12 border-b border-slate-100">
           <div className="space-y-8">
@@ -230,23 +347,23 @@ const InvoiceView: React.FC = () => {
               <div className="grid grid-cols-2 gap-y-6 gap-x-12">
                 <div>
                   <p className="small-caps text-[9px] text-luxury-muted mb-2 tracking-widest">Bank Name</p>
-                  <p className="text-sm font-semibold text-luxury-ink">Monzo</p>
+                  <p className="text-sm font-semibold text-luxury-ink">{BANK_DETAILS.bankName}</p>
                 </div>
                 <div>
                   <p className="small-caps text-[9px] text-luxury-muted mb-2 tracking-widest">Account Name</p>
-                  <p className="text-sm font-semibold text-luxury-ink">Christianah Alade</p>
+                  <p className="text-sm font-semibold text-luxury-ink">{BANK_DETAILS.accountName}</p>
                 </div>
                 <div>
                   <p className="small-caps text-[9px] text-luxury-muted mb-2 tracking-widest">Sort Code</p>
-                  <p className="text-sm font-medium text-luxury-ink font-mono tracking-tighter">04-00-03</p>
+                  <p className="text-sm font-medium text-luxury-ink font-mono tracking-tighter">{BANK_DETAILS.sortCode}</p>
                 </div>
                 <div>
                   <p className="small-caps text-[9px] text-luxury-muted mb-2 tracking-widest">Account Number</p>
-                  <p className="text-sm font-medium text-luxury-ink font-mono tracking-tighter">90709406</p>
+                  <p className="text-sm font-medium text-luxury-ink font-mono tracking-tighter">{BANK_DETAILS.accountNumber}</p>
                 </div>
                 <div className="col-span-2 pt-4 border-t border-slate-100">
                   <p className="small-caps text-luxury-accent mb-1 text-[10px] tracking-widest font-bold">Reference</p>
-                  <p className="text-xs font-light text-luxury-muted italic">Please use your <span className="text-luxury-accent font-medium">full name</span> as the reference only.</p>
+                  <p className="text-xs font-light text-luxury-muted italic">Please use <span className="text-luxury-accent font-medium">{BANK_DETAILS.reference}</span>.</p>
                 </div>
               </div>
             </div>
@@ -282,29 +399,58 @@ const InvoiceView: React.FC = () => {
           </div>
         </div>
 
-        {/* FOOTER ACTIONS */}
+        {/* FOOTER NOTE INSIDE PRINTABLE SHEET */}
         <div className="mt-24 pt-16 border-t border-slate-100 flex flex-col items-center">
-          <p className="small-caps text-luxury-muted mb-12 opacity-40 tracking-[0.4em] text-[10px]">Thank you for choosing Christos Cakes</p>
-          <div className="flex flex-wrap justify-center gap-6 print:hidden">
-            <button 
-              onClick={() => window.print()}
-              className="px-12 py-5 bg-luxury-ink text-white rounded-none small-caps hover:bg-luxury-accent transition-all shadow-xl active:scale-95 flex items-center gap-4 tracking-widest font-semibold"
-            >
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
-              </svg>
-              Print Invoice
-            </button>
-            <button 
-              onClick={() => navigate(-1)}
-              className="px-12 py-5 bg-white text-luxury-muted rounded-none small-caps border border-slate-200 hover:bg-slate-50 transition-all active:scale-95 tracking-widest"
-            >
-              Go Back
-            </button>
-          </div>
+          <p className="small-caps text-luxury-muted opacity-40 tracking-[0.4em] text-[10px]">Thank you for choosing Christos Cakes</p>
         </div>
       </div>
     </div>
+
+    {/* INTERACTIVE ACTIONS OUTSIDE PRINTABLE PNG AREA */}
+    <div className="mt-10 flex flex-col items-center gap-4 print:hidden px-4">
+      {downloadStatus && (
+        <div className="px-6 py-2.5 bg-pink-50 text-pink-800 border border-pink-100 text-xs font-medium tracking-wider uppercase">
+          {downloadStatus}
+        </div>
+      )}
+      <div className="flex flex-wrap justify-center gap-4">
+        <button 
+          onClick={handleDownloadInvoice}
+          disabled={isDownloading}
+          className="px-10 py-5 bg-luxury-accent text-white rounded-none small-caps hover:bg-pink-800 transition-all shadow-xl active:scale-95 flex items-center gap-3 tracking-widest font-semibold disabled:opacity-60"
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+          </svg>
+          {isDownloading ? 'Generating...' : 'Download Invoice (PNG)'}
+        </button>
+        <button 
+          onClick={() => window.print()}
+          className="px-10 py-5 bg-luxury-ink text-white rounded-none small-caps hover:bg-slate-800 transition-all shadow-xl active:scale-95 flex items-center gap-3 tracking-widest font-semibold"
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
+          </svg>
+          Print / Save PDF
+        </button>
+        <button 
+          onClick={handleCopyLink}
+          className="px-8 py-5 bg-white text-luxury-ink rounded-none small-caps border border-slate-200 hover:bg-slate-50 transition-all active:scale-95 flex items-center gap-3 tracking-widest"
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+          </svg>
+          {copiedLink ? 'Link Copied' : 'Copy Link'}
+        </button>
+        <button 
+          onClick={() => navigate('/')}
+          className="px-8 py-5 bg-white text-luxury-muted rounded-none small-caps border border-slate-200 hover:bg-slate-50 transition-all active:scale-95 tracking-widest"
+        >
+          Return to Boutique
+        </button>
+      </div>
+    </div>
+  </div>
   );
 };
 
